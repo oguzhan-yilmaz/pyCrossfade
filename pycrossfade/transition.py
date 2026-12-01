@@ -91,12 +91,18 @@ def time_stretch_gradually_in_downbeats(song, final_factor):
     if final_factor == 1 or len(dbeats) < 2:
         return audio
 
+    # ``len(dbeats)`` downbeats bound ``len(dbeats)`` bars: the last bar runs
+    # from the final downbeat to the end of the audio. Include that tail
+    # fragment (mirroring ``beatmatch_to_slave``) so the output keeps every
+    # input bar instead of silently dropping the last one.
     ts_factors = np.linspace(1.0, final_factor, len(dbeats))
 
     time_stretched_audio_slices = []
-    for i in range(len(dbeats) - 1):
+    for i in range(len(dbeats)):
         factor = float(ts_factors[i])
-        frag = audio[dbeats[i]:dbeats[i + 1]]
+        start = dbeats[i]
+        end = dbeats[i + 1] if i + 1 < len(dbeats) else len(audio)
+        frag = audio[start:end]
         time_stretched_audio_slices.append(time_stretch(frag, factor))
 
     output = np.concatenate(time_stretched_audio_slices)
@@ -209,8 +215,8 @@ def crossfade(master_song, slave_song, len_crossfade=8, len_time_stretch=8, sett
 
     # -- TIME STRETCHING --
 
-    ts_dbeat_start = -1 * (len_crossfade + len_time_stretch)
-    ts_dbeat_end = (-1 * len_crossfade) + 1
+    ts_dbeat_start = -1 * (len_crossfade + len_time_stretch + 1)
+    ts_dbeat_end = -1 * (len_crossfade + 1)
     ts_song = Song()
     ts_song.audio, ts_song.downbeats = master_p_audio, master_p_dbeats
     ts_cropped_song = crop_audio_and_dbeats(ts_song, ts_dbeat_start, ts_dbeat_end)

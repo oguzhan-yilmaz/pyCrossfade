@@ -95,6 +95,62 @@ def test_crossfade_result_length_decomposition():
     assert np.isfinite(result.audio).all()
 
 
+def _marked_song(n_bars, spb, frequencies):
+    """Build a mono Song whose bars carry distinguishable frequencies.
+
+    Bar ``i`` is a sine at ``frequencies[i]`` so a spectrum peak identifies the
+    source bar that lands at any output frame.
+    """
+    rate = SR
+    seconds = np.arange(spb) / rate
+    audio = np.concatenate(
+        [0.2 * np.sin(2 * np.pi * hz * seconds) for hz in frequencies]
+    ).astype(np.float32)
+    song = Song()
+    song.audio = audio
+    song.downbeats = np.arange(n_bars + 1) * spb
+    song.sample_rate = rate
+    song.num_channels = 1
+    return song
+
+
+def _bar_at(audio, center, spb, frequencies):
+    """Frequency-marker for the bar containing ``center`` (zero-based)."""
+    rate = SR
+    half_window = max(spb, rate) // 10
+    samples = audio[center - half_window:center + half_window]
+    spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
+    peak_hz = np.argmax(spectrum) * rate / len(samples)
+    return int(np.argmin(np.abs(frequencies - peak_hz)))
+
+
+def test_crossfade_outgoing_bars_stay_consecutive():
+    # Regression test: the tempo ramp and the outgoing crossfade slice used to
+    # be anchored to different downbeats, so the ramp already consumed source
+    # audio the blend then read again (the outgoing track jumped backwards).
+    # They must now share a boundary: the last ramp bar is ``n - 1`` and the
+    # first outgoing blend bar is ``n``, with no gap or overlap.
+    n_bars = 20
+    spb = SR  # one source bar per second
+    frequencies = np.arange(n_bars) * 50 + 300
+
+    outgoing = _marked_song(n_bars, spb, frequencies)
+    incoming = _marked_song(n_bars, spb, [0.0] * n_bars)
+
+    for fade_bars, ramp_bars in ((2, 2), (8, 8)):
+        result = transition.crossfade(
+            outgoing, incoming,
+            settings=config.CrossfadeSettings(
+                len_crossfade=fade_bars, len_time_stretch=ramp_bars),
+        )
+        seam = result.crossfade_start_idx
+        last_ramp_bar = _bar_at(result.audio, seam - spb // 2, spb, frequencies)
+        first_blend_bar = _bar_at(result.audio, seam + spb // 2, spb, frequencies)
+        assert first_blend_bar == last_ramp_bar + 1, (
+            f"seam reordered/replayed bars: {last_ramp_bar} -> {first_blend_bar}"
+        )
+
+
 def test_crossfade_end_idx_is_crossfade_end():
     master = make_song(n_bars=20)
     slave = make_song(n_bars=20)

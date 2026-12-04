@@ -4,6 +4,8 @@
 
 pyCrossfade is born out of a personal effort to create a customizable and beat-matched crossfade functionality.
 
+December 2026: **v0.4.1** — fixes outgoing bars playing twice at the tempo-ramp.
+
 August 2026: **v0.4.0** — installable package, stereo I/O, 3-band DJ EQ, typed API, tests & CI.
 
 December 2024: added CLI and Docker image✨
@@ -32,9 +34,19 @@ Commented recipes for every crossfade option (CLI flags and Python SDK settings)
 
 ---
 
+## How A Transition Is Built
+
+Two songs are needed: the _master_ (currently playing) and the _slave_ (the next one).
+Master's last bars are gradually time-stretched until its tempo matches the slave's, then
+the two overlap through a 3-band EQ crossfade. Every section is measured in **bars**
+(downbeats) rather than seconds, so a transition always lands on the beat — the [About
+This Project](#about-this-project) section below explains why it's done this way.
+
+---
+
 ## CLI
 
-Since the creation of this project, Python3 and dependencies got updated and stopped working with the pyCrossfade codebase.
+Since the creation of this project, Python3 and dependencies got updated and stopped working with the pyCrossfade codebase. That's why the CLI is shipped as a Docker image (and why `pip install .` on your own machine isn't the recommended path — see [Local Development](#local-development)).
 
 ### Docker Image
 
@@ -72,6 +84,12 @@ alias pycrossfade="mkdir -p $PYCROSSFADE_DIR \
       -e BASE_AUDIO_DIRECTORY=/app/audios/ \
       ghcr.io/oguzhan-yilmaz/pycrossfade:latest"
 ```
+
+On Apple Silicon (or any non-x86_64 host) the pinned dependencies only ship x86_64 wheels,
+so add `--platform linux/amd64` to the `docker run` call and let Docker emulate it.
+
+Every file path you pass to the CLI is **relative to `BASE_AUDIO_DIRECTORY`**, and outputs
+are written into the same directory.
 
 ### CLI Usage
 
@@ -162,14 +180,29 @@ pycrossfade crossfade --help
   saved_file                                         /app/audios/my_crossfade.wav
   ```
   Tunables:
+  - `-t` / `--len-time-stretch`: bars of gradual tempo ramp (default 8, `0` skips it)
+  - `-c` / `--len-crossfade`: bars of overlap (default 8, must be ≥ 1)
   - `--fade-profile`: volume curve (`linear`, `cosine`, `equal_power`)
   - `--master-gain` / `--slave-gain`: loudness offset in dB (replay-gain style)
   - `--sample-rate`: override the output sample rate
   - `--mark-transitions`: beep at time-stretch start, crossfade start, and crossfade end
+  - `-v` / `--verbose`: print the table above · `-o` / `--output`: output filename
+  - without `-o` the mix is saved as `crossfade-{master}---{slave}.wav`
 - `crossfade-many`: Crossfade between min. of 3 songs
   ```bash
   $ pycrossfade crossfade-many a.mp3 b.mp3 c.mp3 --fade-profile cosine
   ```
+  Songs are chained in order (A→B, then B→C) and share the same settings.
+
+The usual workflow is to inspect, cut both tracks to the same bar range, then crossfade the
+cuts — so the transition lands where you want it:
+
+```bash
+pycrossfade song horovel.mp3                       # how many bars does it have?
+pycrossfade cut-song horovel.mp3 35 65 -o a.wav    # 30 bars of master
+pycrossfade cut-song hypnotic.mp3 35 65 -o b.wav   # 30 bars of slave
+pycrossfade crossfade a.wav b.wav -c 8 -t 8 -o mix.wav
+```
 
 ---
 
@@ -182,6 +215,9 @@ Every tunable lives in `pycrossfade/config.py` as dataclasses:
 - `FadeSettings` — fade profile + master/slave start/end volumes
 - `EQSettings` — 3-band EQ: cutoffs, mid center, Q, gain, mid dip, steps
 - `CrossfadeSettings` — lengths, marks, optional master/slave gain, the above two
+
+`Song` takes an `AudioSettings` / `BeatSettings`, `crossfade` takes a `CrossfadeSettings` —
+both fall back to the defaults above when you pass nothing.
 
 Example (see **[examples/sdk.py](./examples/sdk.py)** for more):
 
@@ -208,6 +244,7 @@ start index/seconds. Legacy dict access (`result['audio']`) still works.
 The crossfade uses a **3-band DJ EQ** — master shelves low+high out while
 slave shelves them in, and *both* get a mid-range dip at the overlap center.
 Splice seams are click-protected; fades are smoothed (no zipper noise).
+
 ---
 
 ## Older pyCrossfade
@@ -253,8 +290,8 @@ Before applying crossfade, to match the bpm's of two songs, master song's speed 
 ##### Example
 
 ```python
-from pycrossfade.transition import crop_audio_and_dbeats \
-                                   time_stretch_gradually_in_downbeats
+from pycrossfade.transition import (crop_audio_and_dbeats,
+                                    time_stretch_gradually_in_downbeats)
 
 from pycrossfade.song import Song
 from pycrossfade.utils import save_audio
@@ -269,7 +306,9 @@ sample = crop_audio_and_dbeats(my_song, 50, 60) # sample of 10 bars
 # increases the sample song's speed gradually
 sample_but_faster_every_beat = time_stretch_gradually_in_downbeats(sample, final_factor)
 
-save_audio(sample_but_faster_every_beat, 'some/output/path.wav', file_format='wav', bit_rate=320)
+# sample_but_faster_every_beat is a Song; save_audio takes its numpy audio
+save_audio(sample_but_faster_every_beat.audio, 'some/output/path.wav',
+           file_format='wav', bit_rate=320)
 ```
 
 | bars                     | 1     | 2     | 3     | 4     | 5     | 6     | 7     | 8     | 9     | 10    | Final Factor |
@@ -320,3 +359,32 @@ pyCrossfade lets you define every transition's length in bars, lets take it as _
 - Non-linear EQ filtering per band
 - EBU R128 loudness matching (Essentia already exposes replay gain per track)
 - Musical blend curves (kick vs. vocals) on master/slave fade sections
+- Dependency modernization: get off the python 3.7 / debian buster stack
+
+---
+
+## Local Development
+
+The frozen python 3.7 / debian buster stack is what actually works, so development happens
+inside the container through [`just`](https://github.com/casey/just) recipes (see `Justfile`).
+The image is built for `linux/amd64` on every host — the pinned wheels don't ship for arm64,
+and Docker emulates it for you.
+
+```bash
+just build          # build the dev image (once, or after Dockerfile changes)
+just test           # pytest inside the container
+just run crossfade a.mp3 b.mp3 -c 8 -t 8 -o mix.wav
+just check-import   # does `import pycrossfade` still work?
+just shell          # bash inside the container
+```
+
+`pycrossfade/` is mounted into the container, so you edit on the host and test without
+rebuilding. CI (GitHub Actions) builds the same image and runs the same suite.
+Audio inputs and beat annotations live in gitignored `audios/` and `pycrossfade_annotations/`;
+point them elsewhere with `PYCROSSFADE_AUDIO_DIR` / `PYCROSSFADE_ANNOTATIONS_DIR`.
+
+---
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
